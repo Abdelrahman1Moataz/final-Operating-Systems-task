@@ -237,16 +237,17 @@ void
 balloc(int used)
 {
   uchar buf[BSIZE];
-  int i;
+  int b, i;
 
   printf("balloc: first %d blocks have been allocated\n", used);
-  assert(used < BPB);
-  bzero(buf, BSIZE);
-  for(i = 0; i < used; i++){
-    buf[i/8] = buf[i/8] | (0x1 << (i%8));
+
+  // The file system can have more than one bitmap block.
+  for(b = 0; b < nbitmap; b++){
+    bzero(buf, BSIZE);
+    for(i = 0; i < BPB && b * BPB + i < used; i++)
+      buf[i/8] = buf[i/8] | (0x1 << (i%8));
+    wsect(sb.bmapstart + b, buf);
   }
-  printf("balloc: write bitmap block at sector %d\n", sb.bmapstart);
-  wsect(sb.bmapstart, buf);
 }
 
 #define min(a, b) ((a) < (b) ? (a) : (b))
@@ -259,6 +260,8 @@ iappend(uint inum, void *xp, int n)
   struct dinode din;
   char buf[BSIZE];
   uint indirect[NINDIRECT];
+  uint double_indirect[NINDIRECT];
+  uint indirect2[NINDIRECT];
   uint x;
 
   rinode(inum, &din);
@@ -272,7 +275,8 @@ iappend(uint inum, void *xp, int n)
         din.addrs[fbn] = xint(freeblock++);
       }
       x = xint(din.addrs[fbn]);
-    } else {
+    } else if(fbn < NDIRECT + NINDIRECT){
+      // Singly-indirect blocks.
       if(xint(din.addrs[NDIRECT]) == 0){
         din.addrs[NDIRECT] = xint(freeblock++);
       }
@@ -281,7 +285,28 @@ iappend(uint inum, void *xp, int n)
         indirect[fbn - NDIRECT] = xint(freeblock++);
         wsect(xint(din.addrs[NDIRECT]), (char*)indirect);
       }
-      x = xint(indirect[fbn-NDIRECT]);
+      x = xint(indirect[fbn - NDIRECT]);
+    } else {
+      // Doubly-indirect blocks.
+      uint bn = fbn - NDIRECT - NINDIRECT;
+      uint outer = bn / NINDIRECT;
+      uint inner = bn % NINDIRECT;
+
+      if(xint(din.addrs[NDIRECT + 1]) == 0)
+        din.addrs[NDIRECT + 1] = xint(freeblock++);
+
+      rsect(xint(din.addrs[NDIRECT + 1]), (char*)double_indirect);
+      if(double_indirect[outer] == 0){
+        double_indirect[outer] = xint(freeblock++);
+        wsect(xint(din.addrs[NDIRECT + 1]), (char*)double_indirect);
+      }
+
+      rsect(xint(double_indirect[outer]), (char*)indirect2);
+      if(indirect2[inner] == 0){
+        indirect2[inner] = xint(freeblock++);
+        wsect(xint(double_indirect[outer]), (char*)indirect2);
+      }
+      x = xint(indirect2[inner]);
     }
     n1 = min(n, (fbn + 1) * BSIZE - off);
     rsect(x, buf);
