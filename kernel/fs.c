@@ -491,6 +491,7 @@ bmap(struct inode *ip, uint bn)
 
 // Truncate inode (discard contents).
 // Caller must hold ip->lock.
+
 void
 itrunc(struct inode *ip)
 {
